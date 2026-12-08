@@ -11,10 +11,16 @@ function actionButton(verb, key, label, extra = {}) {
   return '<button ' + attrs + '>' + escapeText(label) + '</button>';
 }
 
-function countControls(area, value) {
+function countControls(area, value, target) {
   const decrement = actionButton('step', 'down', '−1', { 'aria-label': area.title + ' 减一' });
   const increment = actionButton('step', 'up', '+1', { 'aria-label': area.title + ' 加一' });
-  return `<div class="actions count-actions">${decrement}${increment}</div>
+  const transfer = target
+    ? actionButton('transfer', 'out', '移交一人 → ' + target.title, {
+        'aria-label': '从' + area.title + '移交一人至' + target.title,
+        'data-target': target.id
+      })
+    : '';
+  return `<div class="actions count-actions">${decrement}${increment}${transfer}</div>
     <p class="detail" data-description>达到 ${area.threshold} ${escapeText(area.unit)} 时安排分流。</p>
     <meter data-meter min="0" max="${area.max}" value="${value}"></meter>`;
 }
@@ -37,9 +43,9 @@ function checkControls(area, value) {
     <progress data-progress max="${area.choices.length}" value="${value.length}"></progress>`;
 }
 
-export function sectionCard(area, record, index, sealed) {
+export function sectionCard(area, record, index, sealed, target = null) {
   let controls;
-  if (area.kind === 'count') controls = countControls(area, record.value);
+  if (area.kind === 'count') controls = countControls(area, record.value, target);
   else if (area.kind === 'grade') controls = gradeControls(area, record.value);
   else controls = checkControls(area, record.value);
   const label = 'title-' + area.id;

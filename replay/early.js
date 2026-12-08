@@ -21,6 +21,7 @@
       verb: button.dataset.verb,
       at: performance.now()
     };
+    if (button.dataset.target) input.target = button.dataset.target;
     if (subscriber) {
       subscriber(input);
       return;

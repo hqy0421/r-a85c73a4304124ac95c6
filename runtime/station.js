@@ -12,6 +12,7 @@ import { analyzeBoundaries } from '../observatory/boundaries.js';
 import { RouteIndex } from './route-index.js';
 import { SyncInspector } from './sync-inspector.js';
 import { progressSnapshot } from '../model/route-progress.js';
+import { transferAreas } from '../model/transfer.js';
 import { ProgressView } from './progress-view.js';
 import { SessionClock } from '../observatory/session-clock.js';
 
@@ -29,6 +30,7 @@ export class RoundStation {
       this.owners.set(area.id, new AreaOwner(area, view.records[area.id], root));
     }
     this.journal = new InputJournal(view.route.sections);
+    this.transferLinks = new Map(transferAreas(view.route).map(link => [link.source.id, link.target.id]));
     this.timeline = new HandoffTimeline(view.route.sections);
     this.library = new EditorLibrary(view.settings.delay);
     this.channel = new RoundChannel(view, () => this.invalidate());
@@ -77,6 +79,13 @@ export class RoundStation {
 
   receive(item) {
     if (this.closed || this.locking || !this.journal.append(item)) return;
+    if (item.verb === 'transfer') {
+      this.pumpTransfers(false);
+      this.activityFor(item.area);
+      this.activityFor(item.target);
+      this.invalidate();
+      return;
+    }
     const owner = this.owners.get(item.area);
     if (owner.phase === 'live') {
       this.applyPending(owner, false);
@@ -86,11 +95,45 @@ export class RoundStation {
     this.invalidate();
   }
 
+  activityFor(id) {
+    const owner = this.owners.get(id);
+    if (owner) owner.activity(this.journal.count(id));
+  }
+
   applyPending(owner, replay) {
     return this.journal.drain(owner.area.id, replay ? 'replay' : 'live', item => {
       owner.consume(item, replay);
       this.timeline.input(item, replay);
     });
+  }
+
+  // 移交是一次跨两区的派工：两侧都接管（live/binding）后才整体重放。
+  // 来源无人或目标已满时，consumeTransfer 抛错，该次移交被丢弃且两区读数不变。
+  pumpTransfers(replay) {
+    return this.journal.drainTransfers(
+      item => {
+        const source = this.owners.get(item.area);
+        const target = this.owners.get(item.target);
+        return source && target && source.editor && target.editor
+          && ['binding', 'live'].includes(source.phase)
+          && ['binding', 'live'].includes(target.phase);
+      },
+      item => {
+        const source = this.owners.get(item.area);
+        const target = this.owners.get(item.target);
+        try {
+          source.consumeTransfer(target, replay);
+        } catch (error) {
+          this.transferNotice = error.message;
+          return;
+        }
+        this.timeline.input(item, replay);
+        this.timeline.input({ ...item, area: item.target }, replay);
+        if (!replay || source.phase === 'live') this.channel.stage(item.area, source.snapshot());
+        if (!replay || target.phase === 'live') this.channel.stage(item.target, target.snapshot());
+      },
+      replay ? 'replay' : 'live'
+    );
   }
 
   async activate(id) {
@@ -100,9 +143,13 @@ export class RoundStation {
       owner.connect(editor);
       this.timeline.mark(id, 'bound');
       this.applyPending(owner, true);
+      this.pumpTransfers(true);
       owner.confirm();
       this.timeline.mark(id, 'confirmed');
       this.channel.stage(id, owner.snapshot());
+      // 该区域的接管可能正好解除了某条移交的等待。
+      this.pumpTransfers(false);
+      this.activityFor(id);
     } catch (error) {
       owner.fail(error);
       this.timeline.failed(id, error);
@@ -127,6 +174,10 @@ export class RoundStation {
     this.desk.render(this.review(), this.owners, this.channel, this.locking);
     this.progress.render(progressSnapshot(this.view.route, this.owners, this.journal));
     this.panel.render();
+    if (this.transferNotice) {
+      this.desk.error(this.transferNotice);
+      this.transferNotice = '';
+    }
   }
 
   followNext() {

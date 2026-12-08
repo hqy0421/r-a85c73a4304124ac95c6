@@ -15,11 +15,13 @@ export class Controls {
     }
   }
 
-  verify(verb, keys) {
-    if (keys.length !== this.buttons.length || keys.some(key => !this.byKey.has(key))) {
+  verify(verb, keys, allowExtra = false) {
+    if ((!allowExtra && keys.length !== this.buttons.length)
+        || keys.some(key => !this.byKey.has(key))) {
       throw new Error('区域操作与巡检定义不一致');
     }
-    if (this.buttons.some(button => button.dataset.verb !== verb)) {
+    if (this.buttons.some(button => button.dataset.verb !== verb
+        && !(allowExtra && button === this.byKey.get('out')))) {
       throw new Error('区域操作类型与编辑器不符');
     }
   }

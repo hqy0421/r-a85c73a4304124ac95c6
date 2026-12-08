@@ -1,7 +1,8 @@
 const labels = {
   step: '人数增减',
   select: '选择指示',
-  toggle: '清点复核'
+  toggle: '清点复核',
+  transfer: '跨区移交'
 };
 
 function describe(report, item) {

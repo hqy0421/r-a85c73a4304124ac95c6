@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { RoundCatalog } from '../model/catalog.js';
 import { applyAction } from '../model/readings.js';
+import { applyTransfer, canTransfer, transferAreas } from '../model/transfer.js';
 import { blankRecords, buildDispatch } from '../model/dispatch.js';
 import { RoundSession, RoundShelf } from '../protocol/session.js';
 import { RoundChannel } from '../protocol/channel.js';
 import { revisionVector } from '../protocol/contract.js';
 import { compareState, readState } from '../protocol/reconcile.js';
 import { InputJournal } from '../replay/journal.js';
+import { AreaOwner } from '../replay/owner.js';
 import { VisibleQueue } from '../runtime/scheduler.js';
 import { chooseStop } from '../runtime/route-index.js';
 import { HandoffTimeline } from '../observatory/timeline.js';
@@ -51,6 +53,145 @@ test('each reducer keeps its own domain and dispatch distinguishes unattended op
   assert.equal(dispatch.status, '暂停开放');
   assert.match(dispatch.duties[2].instruction, /路线畅通、门扇可动/);
 });
+
+test('catalog wires the foyer-to-annex transfer only on routes containing both count areas', () => {
+  const gallery = catalog.open('gallery');
+  const [foyer, , , annex] = gallery.sections;
+  assert.equal(foyer.transferTo, 'annex');
+  assert.deepEqual(transferAreas(gallery).map(link => [link.source.id, link.target.id]),
+    [['foyer', 'annex']]);
+  const arrival = catalog.open('arrival');
+  assert.deepEqual(transferAreas(arrival).map(link => [link.source.id, link.target.id]),
+    [['foyer', 'annex']]);
+  const broken = structuredClone(fixture);
+  broken.areas[0].transferTo = 'paper';
+  assert.throws(() => new RoundCatalog(broken), /必须也是人数区/);
+  const offRoute = structuredClone(fixture);
+  offRoute.routes[1].areas = offRoute.routes[1].areas.filter(id => id !== 'annex');
+  assert.throws(() => new RoundCatalog(offRoute), /不在路线 arrival 内/);
+});
+
+test('atomic transfer moves one person together and keeps both readings when it cannot proceed', () => {
+  const foyer = route.sections.find(area => area.id === 'foyer');
+  const annex = route.sections.find(area => area.id === 'annex');
+  // 正常移交：东厅减一、侧厅加一，作为一次派工同时生效。
+  assert.deepEqual(applyTransfer(foyer, annex, 11, 1), { source: 10, target: 2 });
+  assert.equal(canTransfer(foyer, annex, 11, 1).ok, true);
+  // 来源无人：整体失败，两区维持移交前读数。
+  assert.equal(canTransfer(foyer, annex, 0, 1).reason, 'empty');
+  assert.throws(() => applyTransfer(foyer, annex, 0, 1), /已无人/);
+  // 侧厅已满：整体失败，两区维持移交前读数。
+  assert.equal(canTransfer(foyer, annex, 5, annex.max).reason, 'full');
+  assert.throws(() => applyTransfer(foyer, annex, 5, annex.max), /已满/);
+  // 移交前后两区人数合计守恒。
+  const moved = applyTransfer(foyer, annex, 11, 1);
+  assert.equal(11 + 1, moved.source + moved.target);
+});
+
+test('transfer journal entry stays pending until both areas are owned and then applies atomically', () => {
+  const foyer = route.sections.find(area => area.id === 'foyer');
+  const annex = route.sections.find(area => area.id === 'annex');
+  const journal = new InputJournal(route.sections);
+  const input = { serial: 1, area: 'foyer', target: 'annex', at: 0, verb: 'transfer', key: 'out' };
+  assert.equal(journal.append(input), true);
+  assert.equal(journal.count('foyer'), 0);
+  assert.equal(journal.pendingTransfers(), 1);
+  assert.equal(journal.pendingTransfersFor('annex'), 1);
+  assert.equal(journal.totalPending(), 1);
+  // 只有来源接管、目标未接管时，移交不能重放，读数不允许只减来源。
+  const sourceOwner = new AreaOwner(foyer, { value: 11, confirmed: false, revision: 0, actions: 0, replayed: 0 }, makeRoot());
+  const targetOwner = new AreaOwner(annex, { value: 1, confirmed: false, revision: 0, actions: 0, replayed: 0 }, makeRoot());
+  sourceOwner.editor = { paint() {} };
+  targetOwner.editor = { paint() {} };
+  sourceOwner.transition('queued');
+  sourceOwner.transition('loading');
+  sourceOwner.transition('binding');
+  const taken = journal.drainTransfers(
+    item => ownersReady(item, sourceOwner, targetOwner),
+    () => { throw new Error('目标未接管时不应消费移交'); },
+    'replay'
+  );
+  assert.equal(taken, 0);
+  assert.equal(journal.pendingTransfers(), 1);
+  assert.equal(sourceOwner.row.value, 11);
+  // 两侧都接管后，移交整体重放，两区读数一起变化。
+  targetOwner.transition('queued');
+  targetOwner.transition('loading');
+  targetOwner.transition('binding');
+  const applied = journal.drainTransfers(
+    item => ownersReady(item, sourceOwner, targetOwner),
+    item => sourceOwner.consumeTransfer(targetOwner, true),
+    'replay'
+  );
+  assert.equal(applied, 1);
+  assert.equal(journal.pendingTransfers(), 0);
+  assert.equal(sourceOwner.row.value, 10);
+  assert.equal(targetOwner.row.value, 2);
+  assert.equal(sourceOwner.row.replayed, 1);
+  assert.equal(targetOwner.row.replayed, 1);
+});
+
+test('a transfer that can run but fails its reading guard is discarded and never retried', () => {
+  const journal = new InputJournal(route.sections);
+  journal.append({ serial: 1, area: 'foyer', target: 'annex', at: 0, verb: 'transfer', key: 'out' });
+  const alwaysReady = () => true;
+  // 首次泵送时消费方抛错（对应来源无人/目标已满），条目仍应出队，读数交由消费方保持。
+  assert.throws(() => journal.drainTransfers(alwaysReady, () => {
+    throw new RangeError('目标区域已满，无法接管');
+  }, 'live'), /已满/);
+  assert.equal(journal.pendingTransfers(), 0);
+  let called = 0;
+  journal.drainTransfers(alwaysReady, () => { called++; }, 'live');
+  assert.equal(called, 0);
+});
+
+test('failed transfer leaves both readings untouched while a later source decrement still applies', () => {
+  const foyer = route.sections.find(area => area.id === 'foyer');
+  const annex = route.sections.find(area => area.id === 'annex');
+  // 侧厅原满员：先按移交（应失败），再按侧厅减一（仍生效）。
+  const sourceOwner = new AreaOwner(foyer, { value: 5, confirmed: true, revision: 1, actions: 0, replayed: 0 }, makeRoot());
+  const targetOwner = new AreaOwner(annex, { value: annex.max, confirmed: true, revision: 1, actions: 0, replayed: 0 }, makeRoot());
+  sourceOwner.editor = { paint() {} };
+  targetOwner.editor = { paint() {} };
+  sourceOwner.transition('queued');
+  sourceOwner.transition('loading');
+  sourceOwner.transition('binding');
+  sourceOwner.transition('live');
+  targetOwner.transition('queued');
+  targetOwner.transition('loading');
+  targetOwner.transition('binding');
+  targetOwner.transition('live');
+  // 移交因侧厅满而失败，两区读数保持。
+  assert.throws(() => sourceOwner.consumeTransfer(targetOwner, false), /已满/);
+  assert.equal(sourceOwner.row.value, 5);
+  assert.equal(targetOwner.row.value, annex.max);
+  // 随后对侧厅单独减一，仍然生效。
+  targetOwner.consume({ verb: 'step', key: 'down' }, false);
+  assert.equal(targetOwner.row.value, annex.max - 1);
+  assert.equal(sourceOwner.row.value, 5);
+  // 腾出名额后再次移交即可成功。
+  const moved = applyTransfer(foyer, annex, sourceOwner.row.value, targetOwner.row.value);
+  assert.deepEqual(moved, { source: 4, target: annex.max });
+});
+
+function ownersReady(item, sourceOwner, targetOwner) {
+  const ready = owner => owner.editor && ['binding', 'live'].includes(owner.phase);
+  return ready(sourceOwner) && ready(targetOwner)
+    && item.area === sourceOwner.area.id && item.target === targetOwner.area.id;
+}
+
+function makeRoot() {
+  const phase = { textContent: '' };
+  const activity = { textContent: '' };
+  return {
+    dataset: {},
+    querySelector(selector) {
+      if (selector === '[data-phase]') return phase;
+      if (selector === '[data-activity]') return activity;
+      return null;
+    }
+  };
+}
 
 test('journal rejects repeated serials and preserves unconsumed input when an editor throws', () => {
   const input = new InputJournal(route.sections);
@@ -246,6 +387,7 @@ test('loopback SSR sends initial content and the immutable build without eagerly
   assert.match(html, /11 人/);
   assert.match(html, /data-submit class="primary" disabled/);
   assert.doesNotMatch(html, /\/islands\//);
+  assert.match(html, /data-verb="transfer"[^>]*data-target="annex"/);
   const entry = html.match(/src="([^"]+\/runtime\/start\.js)"/)[1];
   const asset = await fetch(host + entry);
   assert.match(asset.headers.get('cache-control'), /immutable/);
@@ -273,4 +415,31 @@ test('same HTTP round serves reconciled state, dispatch download and read-only r
   const receipt = await (await fetch(host + path)).text();
   assert.match(receipt, /已交班/);
   assert.doesNotMatch(receipt, /runtime\/start/);
+});
+
+test('a transfer reaches the sealed dispatch only as one paired reading from both halls', async () => {
+  const start = await fetch(host + '/begin?route=gallery&profile=field', { redirect: 'manual' });
+  const path = start.headers.get('location');
+  const api = host + '/api' + path;
+  const post = (tail, body) => fetch(api + tail, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  // 模拟一次成功移交：东厅 11→10，侧厅 1→2，两区各产生一个新序号快照。
+  assert.equal((await post('/area/foyer', snapshot(10, 2, 1))).status, 200);
+  assert.equal((await post('/area/annex', snapshot(2, 2, 1))).status, 200);
+  assert.equal((await post('/area/paper', snapshot('normal'))).status, 200);
+  assert.equal((await post('/area/aisle', snapshot(['light', 'path', 'door']))).status, 200);
+  const state = await (await fetch(api + '/state')).json();
+  assert.equal(state.records.foyer.value, 10);
+  assert.equal(state.records.annex.value, 2);
+  const handoff = await post('/handoff', { revisions: revisionVector(state.records) });
+  assert.equal(handoff.status, 200);
+  const sealed = await handoff.json();
+  // 两处正式派工都采用移交后的读数，合计守恒（11 + 1 = 10 + 2）。
+  const countDuties = sealed.dispatch.duties.filter(duty => duty.team === '客流引导');
+  assert.deepEqual(countDuties.map(duty => [duty.area, duty.reading]),
+    [['foyer', '10 人'], ['annex', '2 人']]);
+  assert.equal(sealed.dispatch.occupants, 12);
 });

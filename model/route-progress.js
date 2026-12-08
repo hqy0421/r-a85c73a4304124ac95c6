@@ -13,7 +13,8 @@ export function progressSnapshot(route, owners, journal) {
   for (const area of route.sections) {
     const owner = owners.get(area.id);
     const claimed = completed(owner);
-    const pending = journal.count(area.id);
+    const pending = journal.count(area.id)
+      + journal.pendingTransfersFor?.(area.id);
     if (area.required) {
       required++;
       if (claimed) ready++;

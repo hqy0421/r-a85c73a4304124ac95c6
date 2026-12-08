@@ -1,4 +1,5 @@
 import { applyAction, normalizeReading } from '../model/readings.js';
+import { applyTransfer } from '../model/transfer.js';
 
 const FLOW = {
   readable: new Set(['queued']),
@@ -56,6 +57,28 @@ export class AreaOwner {
     this.row.actions++;
     this.row.revision++;
     if (replay) this.row.replayed++;
+  }
+
+  // 原子移交：来源与目标两区的读数在同一处一起改写，
+  // 来源无人或目标已满时 applyTransfer 抛错，两行读数都不会被改动。
+  consumeTransfer(targetOwner, replay) {
+    if (!this.editor || !targetOwner.editor) {
+      throw new Error('移交两侧的编辑器都须取得操作所有权');
+    }
+    if (!['binding', 'live'].includes(this.phase)
+        || !['binding', 'live'].includes(targetOwner.phase)) {
+      throw new Error('移交两侧均须完成接管');
+    }
+    const next = applyTransfer(this.area, targetOwner.area, this.row.value, targetOwner.row.value);
+    this.editor.paint(next.source);
+    targetOwner.editor.paint(next.target);
+    this.row.value = next.source;
+    targetOwner.row.value = next.target;
+    for (const owner of [this, targetOwner]) {
+      owner.row.actions++;
+      owner.row.revision++;
+      if (replay) owner.row.replayed++;
+    }
   }
 
   confirm() {

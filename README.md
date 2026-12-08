@@ -35,3 +35,7 @@
 | GET /round/:id/duties.txt | 下载封存单据的派工清单 |
 
 浏览器产物由 scripts/build.js 生成内容指纹和资产清单。早期捕获是独立脚本，runtime/start.js 启动区域接管；人数、指示卡和通道编辑器分别通过浏览器原生动态 import 进入。npm test 使用 Node 原生测试和 HTTP 回环；Chromium 探针另行覆盖浏览器事件、请求、真实绘制及交班。
+
+## 跨区移交
+
+配置了 `transferTo` 的人数区会出现「移交一人」控件，把一次跨两区的派工作为单个原子输入记录（verb 为 `transfer`，携带来源与目标区域）。来源与目标都完成接管前，移交停留在输入队列中，不会出现只减来源、未增目标的中间派工；两区接管后一次性重放，来源减一、目标加一同时生效。来源无人或目标已满时该次移交整体失败、两区维持移交前读数，失败后对单区的加一减一仍照常生效。`model/transfer.js` 的 `applyTransfer`/`canTransfer` 是纯领域判定，`replay/journal.js` 用独立的移交队列保证重放时机。

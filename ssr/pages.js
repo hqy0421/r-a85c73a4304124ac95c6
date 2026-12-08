@@ -97,7 +97,10 @@ function dispatchPanel(view) {
 }
 
 export function roundPage(view, assets) {
-  const cards = view.route.sections.map((area, index) => sectionCard(area, view.records[area.id], index, false));
+  const byId = new Map(view.route.sections.map(area => [area.id, area]));
+  const cards = view.route.sections.map((area, index) =>
+    sectionCard(area, view.records[area.id], index, false,
+      area.transferTo ? byId.get(area.transferTo) : null));
   return documentPage({
     title: view.route.title,
     assets,

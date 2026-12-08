@@ -200,6 +200,11 @@ meter, progress {
   border-color: var(--green);
   font-weight: 650;
 }
+.count-actions button[data-verb="transfer"] {
+  border-color: var(--green);
+  background: var(--tint);
+  font-weight: 650;
+}
 .stop-foot {
   margin-top: 1rem;
   padding-top: .6rem;

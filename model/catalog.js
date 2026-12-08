@@ -67,6 +67,9 @@ function readArea(raw) {
     area.max = integer(raw.max, 1, 10000, '计量上限');
     area.threshold = integer(raw.threshold, 1, area.max, '分流线');
     area.initial = integer(raw.initial, 0, area.max, '起始读数');
+    if (raw.transferTo != null) {
+      area.transferTo = identifier(raw.transferTo, '移交目标');
+    }
     return area;
   }
   if (area.kind !== 'grade' && area.kind !== 'check') {
@@ -98,6 +101,18 @@ export class RoundCatalog {
         if (!byId.has(id)) throw new Error('找不到路线区域 ' + id);
         return byId.get(id);
       });
+      const inRoute = new Set(sections.map(area => area.id));
+      for (const area of sections) {
+        if (area.transferTo) {
+          if (!inRoute.has(area.transferTo)) {
+            throw new Error('移交目标 ' + area.transferTo + ' 不在路线 ' + route.id + ' 内');
+          }
+          const target = byId.get(area.transferTo);
+          if (target.kind !== 'count') {
+            throw new Error('移交目标 ' + area.transferTo + ' 必须也是人数区');
+          }
+        }
+      }
       if (!sections.some(area => area.required)) {
         throw new Error('路线必须包含一处必巡点');
       }
