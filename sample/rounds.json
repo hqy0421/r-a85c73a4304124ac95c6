@@ -1,0 +1,13 @@
+{
+  "areas": [
+    {"id":"foyer","kind":"count","title":"东厅 · 在场人数","room":"E / 01","note":"以门厅划线为界。计入线内所有在场人员。","required":true,"unit":"人","max":24,"threshold":12,"initial":11},
+    {"id":"paper","kind":"grade","title":"纸本区 · 湿度指示","room":"E / 02","note":"按纸柜内指示卡的颜色，对照下列等级录入。","required":true,"choices":[{"id":"normal","label":"绿色 · 常态","level":0},{"id":"watch","label":"黄色 · 观察","level":1},{"id":"stop","label":"红色 · 暂停开放","level":2}],"initial":"normal"},
+    {"id":"aisle","kind":"check","title":"北廊 · 通道复核","room":"N / 01","note":"逐项核对通行条件，亮起的项目表示已完成现场核对。","required":true,"choices":[{"id":"light","label":"疏散灯亮"},{"id":"path","label":"路线畅通"},{"id":"door","label":"门扇可动"}],"initial":["light"]},
+    {"id":"annex","kind":"count","title":"西侧厅 · 在场人数","room":"W / 01","note":"联展侧厅的独立读数。仅在本轮巡视经过时更新。","required":false,"unit":"人","max":16,"threshold":8,"initial":1},
+    {"id":"dock","kind":"check","title":"后场 · 入场通道","room":"S / 01","note":"开放前检查现场引导设施。","required":true,"choices":[{"id":"sign","label":"指示牌在位"},{"id":"mat","label":"入口垫平整"}],"initial":[]}
+  ],
+  "routes": [
+    {"id":"gallery","title":"东厅开馆巡检","subtitle":"东厅入口、纸本展区与北廊的开放条件","areas":["foyer","paper","aisle","annex"]},
+    {"id":"arrival","title":"观众入场复核","subtitle":"东厅入口与后场入场通道的联查","areas":["foyer","dock","annex"]}
+  ]
+}

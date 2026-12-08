@@ -1,0 +1,13 @@
+{
+  "name": "hydrate-lens",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "start": "node ssr/server.js",
+    "test": "node --test tests/baseline.test.js",
+    "test:browser": "node tests/chromium.js"
+  }
+}
